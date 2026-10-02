@@ -337,5 +337,38 @@ t('a negative non-PrePaid balance is a warning',
   t('but it does warn the manager tab', communityStatus(onlyExpense, 'manager'), 'WARNING');
 }
 
+// A manager tab now shows the Operating column, because a community running out
+// of cash is a conversation with its board - transfer from reserve, or change
+// what is being spent. It grades on the cash flag only: an out-of-balance or
+// missing column is a bookkeeping matter, graded on the accounting report.
+section('What a manager tab grades on');
+{
+  const cash = (c, b) => rec({ balanceSheet: { cashOperating: c }, annualIncomeBudget: b });
+  t('very low cash reaches the manager tab', communityStatus(cash(5, 100), 'manager'), 'CRITICAL');
+  t('low cash reaches it as a warning', communityStatus(cash(15, 100), 'manager'), 'WARNING');
+  t('healthy cash leaves it clear', communityStatus(cash(50, 100), 'manager'), 'OK');
+
+  // [regression] These two are not the manager's to fix and already drive the
+  // accounting report's status; repeating them here would be noise on a tab
+  // meant for a board conversation.
+  t('[regression] an out-of-balance operating column does not reach a manager tab',
+    communityStatus(rec({ balanceSheet: { operating: { totalAssets: 100, totalLiabilitiesAndEquity: 60 } } }), 'manager'), 'OK');
+  t('[regression] nor does a missing operating column',
+    communityStatus(rec({ balanceSheet: { operating: null } }), 'manager'), 'OK');
+  t('but both still grade the accounting report',
+    [communityStatus(rec({ balanceSheet: { operating: { totalAssets: 100, totalLiabilitiesAndEquity: 60 } } }), 'accounting'),
+     communityStatus(rec({ balanceSheet: { operating: null } }), 'accounting')], ['CRITICAL', 'CRITICAL']);
+
+  // The other surfaces are unchanged by this.
+  t('the screen still grades on everything',
+    communityStatus(rec({ balanceSheet: { operating: null } }), 'screen'), 'CRITICAL');
+  t('a Section A item still stays off the manager tab',
+    communityStatus(rec({ specialIncome: [{ accountNumber: '30700-00', currentPeriodActual: 1475 }] }), 'manager'), 'OK');
+  t('an expense variance still reaches it',
+    communityStatus(rec({ expenseAccounts: [{ accountNumber: '40700', accountName: 'Insurance', currentPeriodActual: 4200, currentPeriodBudget: 3500 }] }), 'manager'), 'WARNING');
+  t('a ledger adjustment stays off it',
+    communityStatus(rec({ agingNegatives: [{ accountCode: 'A1', ownerName: 'Someone', lineItem: 'Assessments', balance: -25 }] }), 'manager'), 'OK');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

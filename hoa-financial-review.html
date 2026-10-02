@@ -98,7 +98,7 @@ body { background: var(--bg); color: var(--text); font-family: 'IBM Plex Sans', 
   <div class="header">
     <div>
       <div class="logo-eyebrow">PMI Northeast Atlanta</div>
-      <div class="logo-title">HOA Financial Review <span style="font-size:14px;font-family:'IBM Plex Mono',monospace;color:var(--accent-gold);font-weight:400;">v57</span></div>
+      <div class="logo-title">HOA Financial Review <span style="font-size:14px;font-family:'IBM Plex Mono',monospace;color:var(--accent-gold);font-weight:400;">v58</span></div>
     </div>
     <div class="header-date" id="headerDate"></div>
   </div>
@@ -1476,7 +1476,12 @@ const STATUS_CRITICAL_COLUMNS = ['bsOperating', 'bsReserve', 'prepaid'];
 const STATUS_SCOPES = {
   screen:     { columns: ['bsOperating', 'bsReserve', 'prepaid', 'ledgerAdjustments', 'incomeStatement'], income: 'all' },
   accounting: { columns: ['bsOperating', 'bsReserve', 'prepaid', 'ledgerAdjustments', 'incomeStatement'], income: 'sectionA' },
-  manager:    { columns: ['incomeStatement'], income: 'other' }
+  // A manager tab grades on what a manager can take to a board: their income
+  // statement, and whether the community is running out of operating cash. The
+  // Operating column is shown in full, but an out-of-balance or missing column
+  // is a bookkeeping matter - it is graded on the accounting report, where
+  // someone can actually act on it, and would only read as noise here.
+  manager:    { columns: ['incomeStatement', 'bsOperating'], income: 'other', only: { bsOperating: ['lowCash'] } }
 };
 
 // Findings that still count once exceptions have had their say. An `info`
@@ -1488,6 +1493,7 @@ function liveFindings(record, scopeName) {
   return ((record && record.findings) || []).filter(f => {
     if (f.severity === 'info') return false;
     if (!scope.columns.includes(f.column)) return false;
+    if (scope.only && scope.only[f.column] && !scope.only[f.column].includes(f.check)) return false;
     if (f.column !== 'incomeStatement' || scope.income === 'all') return true;
     return scope.income === 'sectionA' ? f.check === 'sectionA' : f.check !== 'sectionA';
   });
@@ -2322,7 +2328,15 @@ async function buildExcelWorkbook(reportType) {
   if (!globalResults.length) return;
   // The workbook reports the run as the exceptions leave it, and carries its own
   // record of what they removed - see the Exceptions Applied sheet below.
-  const reviewed = reviewedResults();
+  //
+  // Sorted by community name. The order a run produces is the order CINC hands
+  // the documents over, roughly reversed and then shuffled by the concurrent
+  // workers - no use to anyone looking for a particular association. Every
+  // sheet below reads from this array, and the per-manager tabs inherit it
+  // through groupResultsByManager, so one sort here orders the whole workbook.
+  const reviewed = reviewedResults()
+    .slice()
+    .sort((x, y) => String(x.communityName || '').localeCompare(String(y.communityName || ''), 'en', { numeric: true }));
   const reviewer = document.getElementById('reviewerName').value.trim();
   const month    = document.getElementById('reportMonth').value || 'report';
   const workbook = new ExcelJS.Workbook();
@@ -2487,16 +2501,16 @@ async function buildExcelWorkbook(reportType) {
     const ws = workbook.addWorksheet('All Communities');
     // One sheet layout, used for the combined view and for each manager's tab.
     function fillManagerSheet(sheet, heading, rows) {
-      sheet.columns = [{ width: 38 }, { width: 80 }, { width: 13 }];
-      addTitleRows(sheet, heading, 3);
+      sheet.columns = [{ width: 38 }, { width: 34 }, { width: 80 }, { width: 13 }];
+      addTitleRows(sheet, heading, 4);
 
-      const rh = sheet.addRow(['Community', 'Income Statement Findings', 'Status']);
+      const rh = sheet.addRow(['Community', 'BS Operating', 'Income Statement Findings', 'Status']);
       rh.height = 18; rh.eachCell(cell => hdrCell(cell));
 
       if (!rows.length) {
         // A manager with a clean month still gets a tab, so a missing tab never
         // has to be interpreted.
-        const er = sheet.addRow(['No communities with findings this period.', '', '']);
+        const er = sheet.addRow(['No communities with findings this period.', '', '', '']);
         er.getCell(1).font = { name: 'Arial', size: 10, italic: true, color: { argb: DGRAY } };
         return;
       }
@@ -2505,17 +2519,31 @@ async function buildExcelWorkbook(reportType) {
         const mgr    = getManagerItems(a.incomeStatement);
         const status = communityStatus(a, 'manager');
         const sc     = statusColors(status);
+        const bsOpOK = isOK(a.bsOperating);
 
-        const dr = sheet.addRow([a.communityName || 'Unknown', '', status]);
+        const dr = sheet.addRow([a.communityName || 'Unknown', bsOpOK ? 'OK' : String(a.bsOperating || ''), '', status]);
         dr.height = 80;
         dr.getCell(1).font      = { name: 'Arial', size: 10, bold: true };
         dr.getCell(1).alignment = { vertical: 'top', wrapText: true };
 
-        const isCell = dr.getCell(2);
+        // Coloured as on the accounting report: a plain Low Cash flag is amber
+        // only when that is the whole of what the cell says, very low cash is
+        // red, and anything else in there keeps the issue colouring.
+        const lowOnly = (a.findings || []).some(f => f.check === 'lowCash' && f.severity === 'warning')
+                     && !(a.findings || []).some(f => f.column === 'bsOperating' && f.severity === 'critical');
+        const opCell = dr.getCell(2);
+        const opColors = bsOpOK ? { font: OK_FONT, fill: null }
+          : lowOnly ? { font: WARN_FONT, fill: WARN_FILL }
+          : { font: CRIT_FONT, fill: CRIT_FILL };
+        opCell.font      = { name: 'Arial', size: 10, bold: bsOpOK || !!opColors.fill, color: { argb: opColors.font } };
+        if (opColors.fill) opCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: opColors.fill } };
+        opCell.alignment = { vertical: 'top', wrapText: true };
+
+        const isCell = dr.getCell(3);
         isCell.value     = buildISRichText(mgr);
         isCell.alignment = { vertical: 'top', wrapText: true };
 
-        const stCell = dr.getCell(3);
+        const stCell = dr.getCell(4);
         stCell.font      = { name: 'Arial', size: 10, bold: true, color: { argb: sc.font } };
         stCell.fill      = { type: 'pattern', pattern: 'solid', fgColor: { argb: sc.fill } };
         stCell.alignment = { horizontal: 'center', vertical: 'top' };
@@ -2547,7 +2575,10 @@ async function buildExcelWorkbook(reportType) {
       const eh = ws3.addRow(['Community', 'Manager', 'Check', 'Account', 'Item', 'What was done', 'Reason', 'Rule expires']);
       eh.height = 18; eh.eachCell(cell => hdrCell(cell));
 
-      lastReview.applied.forEach(a => {
+      // Same order as the sheets it explains.
+      lastReview.applied.slice()
+        .sort((x, y) => String(x.community || '').localeCompare(String(y.community || ''), 'en', { numeric: true }))
+        .forEach(a => {
         const r = ws3.addRow([
           a.community || 'Unknown',
           managerForCommunity(a.community),
