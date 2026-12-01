@@ -1,6 +1,6 @@
 # Tests
 
-Two layers, both free to run and neither needing an API key.
+Three layers, all free to run and none needing an API key.
 
 ## `node tests/findings.test.js`
 
@@ -32,6 +32,52 @@ real roster contains ten short names that each fit two communities — phase one
 and phase two of the same subdivision, a community and its park, two streets off
 the same name. An exception applied to the wrong community is the worst thing
 this feature could do, so the refusal path has its own cases and should keep them.
+
+## `node tests/collections.test.js`
+
+Unit tests for the collections alert rules — the per-owner alerts read live from
+CINC rather than from the statements. All owner and community names are
+invented. The collection status *labels* are real, and that is the point.
+
+Every association has its own collection ladder, and the number in a status is a
+**position on that ladder, not a portfolio-wide code**: "Notification to Atty"
+sits at step 6, 7, 8 and 9 at different communities, and
+"Garnishment/Collections" at 11, 12 and 13. A step-range test therefore means
+something slightly different at every community, so the rules match on the named
+activity instead. The resolution cases pin that down and should keep the
+same-activity-different-step examples.
+
+Each activity carries its own quiet period, because the later an account sits on
+the ladder the longer a silence is normal — 60 days for notification, lien,
+warning of suit and garnishment; 180 for a judgment; 365 for live litigation.
+**A status not named is not an alert.** That deliberately excludes the agency
+hand-offs ("Sent to Collection Agency", "CAS", "Axela") on the same reasoning as
+TechCollect 1-3: the account is with an agency and the agency is working it.
+Those have their own negative cases, and they matter — "6 - Sent to Collection
+Agency" sits inside the step range an earlier version of this rule used, so it
+fired on 46 owners who should never have been raised.
+
+Three traps have their own cases:
+
+- `TechCollect - N` is a parallel ladder carrying **no number in the ordinary
+  step space at all**. Levels 1-3 are the automation working normally and are
+  ignored; level 4 past 150 days means the hand-off to the 10-day letter never
+  happened.
+- `2 - TechCollect notice to Mgr` is an ordinary step 2 that merely mentions
+  TechCollect. It must not be read as a TechCollect level, or step 2 would start
+  tripping the level-4 rule.
+- `4 - 10-Day Warning Letter` and `6 - 30-Day Final Notice Warning Letter` are
+  not `Warning of Suit`. Loosen the activity matching and they start firing.
+
+An account on hold with **no status at all** has been taken off the ladder and
+is on no automated path back onto it. A resume date means someone has already
+decided when it restarts; without one it simply sits there. That single field is
+the whole difference between parked and forgotten — on the live portfolio it
+exempts 13 of 28 such accounts.
+
+Day counts are whole **calendar** days, not elapsed milliseconds: a span
+crossing the November DST change is an hour short of a round number, which is
+enough to floor a run started near midnight onto the wrong side of a threshold.
 
 ## `node tests/golden-check.js`
 

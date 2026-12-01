@@ -4,6 +4,7 @@
 // two narrow read-only routes the app calls to pull the monthly "Group Reports" financials batch:
 //   GET /api/cinc/list?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD  -> [{ description, fileId }]
 //   GET /api/cinc/document?fileId=<id>                          -> { fileId, items: [{ associationName, base64 }] }
+//   GET /api/cinc/legalstatus?assocCode=<code>                  -> { assocCode, items: [{ owner, status, lastPaymentDate, ... }] }
 //
 // Auth: browser sends a static shared secret in the X-App-Token header, checked against
 // env.APP_SHARED_TOKEN. This mirrors the existing Anthropic-key-in-localStorage pattern the
@@ -156,6 +157,48 @@ async function handleManagers(request, env) {
   }
 }
 
+// Per-owner collection status for one association. CINC keys this by assocCode,
+// which the managers route already hands the app, so the browser fans out one
+// call per community exactly as it does for the financials documents - that
+// keeps us well clear of the Worker subrequest ceiling.
+//
+// Only the fields the collections rules actually read are relayed. Owner names
+// come through because a manager has to know which account to open; nothing
+// else about the homeowner does.
+async function handleLegalStatus(request, env) {
+  if (!checkAuth(request, env)) return jsonResponse(request, 401, { error: 'Unauthorized' });
+
+  const url = new URL(request.url);
+  const assocCode = url.searchParams.get('assocCode');
+  if (!assocCode) return jsonResponse(request, 400, { error: 'assocCode is required.' });
+
+  try {
+    const token = await getCincToken(env);
+    const cincUrl = new URL(`${CINC_BASE_URL}/accounting/legalStatusByAssociation`);
+    cincUrl.searchParams.set('assocCode', assocCode);
+
+    const res = await fetch(cincUrl.toString(), { headers: { Authorization: `Bearer ${token}` } });
+    const text = await res.text();
+    if (!res.ok) {
+      return jsonResponse(request, res.status, { error: text.replace(/^"|"$/g, '') });
+    }
+    const data = JSON.parse(text);
+    const items = (Array.isArray(data) ? data : []).map(d => ({
+      owner: (d.Name || '').trim(),
+      unit: (d.PropertyHOID || '').trim(),
+      status: (d.CollectionStatus || '').trim(),
+      attorney: (d.Attorney || '').trim(),
+      holdReason: (d.HoldReason || '').trim(),
+      paymentPlan: (d.PaymentPlan || '').trim(),
+      lastPaymentDate: d.LastPaymentDate || null,
+      resumeDate: d.ResumeCollectionDate || null
+    }));
+    return jsonResponse(request, 200, { assocCode, items });
+  } catch (err) {
+    return jsonResponse(request, 502, { error: 'Failed to reach CINC: ' + err.message });
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -173,6 +216,7 @@ export default {
     if (request.method === 'GET' && pathname === '/api/cinc/list') return handleList(request, env);
     if (request.method === 'GET' && pathname === '/api/cinc/document') return handleDocument(request, env);
     if (request.method === 'GET' && pathname === '/api/cinc/managers') return handleManagers(request, env);
+    if (request.method === 'GET' && pathname === '/api/cinc/legalstatus') return handleLegalStatus(request, env);
 
     return jsonResponse(request, 404, { error: 'Not found' });
   }
