@@ -481,9 +481,11 @@ document.getElementById('cincFetchListBtn').addEventListener('click', async () =
   cincPullStatus.textContent = 'Fetching document list from CINC…';
 
   try {
-    // The roster drives the inactive marking below. Load it on the first pull in
-    // a fresh browser; a failure here must not block the pull itself.
-    if (!Object.keys(managerMap).length) {
+    // The roster drives the inactive marking below, and now the assocCode that
+    // collections are looked up by. Load it on the first pull in a fresh
+    // browser, and re-load a map cached before codes were stored; a failure
+    // here must not block the pull itself.
+    if (!Object.keys(managerMap).length || managerMapNeedsRefresh()) {
       try { await fetchManagerAssignments(); } catch (_) {}
     }
     const list = await fetchCincDocumentList(startDate, endDate);
@@ -643,8 +645,18 @@ function saveJSON(key, obj) {
   try { localStorage.setItem(key, JSON.stringify(obj)); } catch (_) {}
 }
 
-let managerMap = loadJSON(MANAGER_MAP_KEY);           // normalised name -> {manager, display, active}
+let managerMap = loadJSON(MANAGER_MAP_KEY);           // normalised name -> {manager, display, code, active}
 let managerOverrides = loadJSON(MANAGER_OVERRIDE_KEY); // normalised name -> manager
+
+// A map cached before assocCode was carried has every field the manager report
+// needs and none of what collections needs, so it looks perfectly healthy while
+// silently sending every community to "not checked". Age it out on the shape of
+// the record rather than on a version number: every association in CINC carries
+// a code, so a map where none does was written by an older build.
+function managerMapNeedsRefresh() {
+  const entries = Object.values(managerMap || {});
+  return entries.length > 0 && !entries.some(e => e && e.code);
+}
 
 async function fetchManagerAssignments() {
   const data = await cincWorkerFetch('/api/cinc/managers');
@@ -1336,6 +1348,14 @@ function collectionAlertsForCommunity(communityName, rows, asOf) {
 let collectionsData = null; // { asOf, rows: [...], missing: [names], failed: [{community, error}] }
 
 async function fetchCollections(communityNames, onProgress) {
+  // Files can reach a run without the CINC pull - dragged in by hand - so the
+  // roster may never have been loaded or may predate assocCode. Collections are
+  // addressed by that code, so make sure of it here rather than reporting every
+  // community as "no code on file".
+  if (!Object.keys(managerMap).length || managerMapNeedsRefresh()) {
+    try { await fetchManagerAssignments(); } catch (_) {}
+  }
+
   const asOf = new Date();
   const rows = [], missing = [], failed = [];
   const queue = communityNames.slice();

@@ -18,11 +18,13 @@ const block = src.slice(src.indexOf('// ===== MANAGER ASSIGNMENTS ====='), src.i
 // so the block returns an interface rather than being reached into from outside.
 const {
   normCommunity, managerTabName, buildTabNames,
-  managerForCommunity, groupResultsByManager, isInactiveCommunity, setState
+  managerForCommunity, groupResultsByManager, isInactiveCommunity,
+  assocCodeForCommunity, managerMapNeedsRefresh, setState
 } = new Function('localStorage', 'document', block + `
   return {
     normCommunity, managerTabName, buildTabNames,
     managerForCommunity, groupResultsByManager, isInactiveCommunity,
+    assocCodeForCommunity, managerMapNeedsRefresh,
     setState(map, overrides) { managerMap = map; managerOverrides = overrides; }
   };
 `)({ getItem: () => null, setItem: () => {} }, { getElementById: () => ({ checked: false }) });
@@ -136,6 +138,45 @@ section('Grouping a run');
   t('a manager with no community in this run gets no tab',
     groups.some(([m]) => m === 'Elena Fitzgerald'), false);
 }
+
+// ------------------------------------------------------- assocCode / cache age
+section('Association code and cache staleness');
+
+// [regression] A map cached before assocCode was carried has every field the
+// manager report needs and none of what collections needs. It therefore looks
+// healthy while sending every community to "not checked" - the collections tab
+// comes back empty and nothing says why. Age it out on the shape of the record.
+setState({
+  'birchwoodcommons': { manager: 'Alice Abernathy', display: 'Birchwood Commons', active: true },
+  'cedarridgehoa':    { manager: 'Bob Brown',       display: 'Cedar Ridge HOA',   active: true }
+}, {});
+t('pre-assocCode cache is stale', managerMapNeedsRefresh(), true);
+t('and yields no code', assocCodeForCommunity('Birchwood Commons'), '');
+
+setState({
+  'birchwoodcommons': { manager: 'Alice Abernathy', display: 'Birchwood Commons', active: true, code: 'BWC' },
+  'cedarridgehoa':    { manager: 'Bob Brown',       display: 'Cedar Ridge HOA',   active: true, code: 'CRH' }
+}, {});
+t('a map with codes is current', managerMapNeedsRefresh(), false);
+t('code resolves', assocCodeForCommunity('Birchwood Commons'), 'BWC');
+t('code resolves through name normalisation', assocCodeForCommunity('Birchwood Commons,'), 'BWC');
+t('unknown community has no code', assocCodeForCommunity('Nowhere Estates'), '');
+
+// An empty map is not stale - it has simply never been loaded, and the callers
+// already fetch on empty. Reporting it as stale would be harmless but muddles
+// two different conditions.
+setState({}, {});
+t('empty map is not "stale"', managerMapNeedsRefresh(), false);
+
+// One association missing a code is a gap in CINC, not an outdated cache. Only
+// a map where NOTHING has a code was written by an older build.
+setState({
+  'birchwoodcommons': { manager: 'Alice Abernathy', display: 'Birchwood Commons', active: true, code: 'BWC' },
+  'cedarridgehoa':    { manager: 'Bob Brown',       display: 'Cedar Ridge HOA',   active: true }
+}, {});
+t('partial codes do not force a refetch', managerMapNeedsRefresh(), false);
+t('the one without a code still returns none', assocCodeForCommunity('Cedar Ridge HOA'), '');
+t('the one with a code is unaffected', assocCodeForCommunity('Birchwood Commons'), 'BWC');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
