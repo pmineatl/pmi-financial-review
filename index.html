@@ -98,7 +98,7 @@ body { background: var(--bg); color: var(--text); font-family: 'IBM Plex Sans', 
   <div class="header">
     <div>
       <div class="logo-eyebrow">PMI Northeast Atlanta</div>
-      <div class="logo-title">HOA Financial Review <span style="font-size:14px;font-family:'IBM Plex Mono',monospace;color:var(--accent-gold);font-weight:400;">v60</span></div>
+      <div class="logo-title">HOA Financial Review <span style="font-size:14px;font-family:'IBM Plex Mono',monospace;color:var(--accent-gold);font-weight:400;">v61</span></div>
     </div>
     <div class="header-date" id="headerDate"></div>
   </div>
@@ -114,7 +114,7 @@ body { background: var(--bg); color: var(--text); font-family: 'IBM Plex Sans', 
     <div class="apikey-label">☁ CINC Worker URL</div>
     <input type="text" id="cincWorkerUrlInput" placeholder="https://pmi-cinc-proxy.....workers.dev" autocomplete="off"/>
     <div class="apikey-label">Token</div>
-    <input type="password" id="cincWorkerTokenInput" placeholder="shared token" autocomplete="off"/>
+    <input type="password" id="cincWorkerTokenInput" placeholder="shared token" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore/>
     <button class="apikey-save" id="cincWorkerSave">Save</button>
     <span class="apikey-status" id="cincWorkerStatus"></span>
   </div>
@@ -443,6 +443,17 @@ async function cincWorkerFetch(path) {
     headers: { 'X-App-Token': token }
   });
   const data = await response.json().catch(() => null);
+  if (response.status === 401) {
+    // The Worker's own reply is the single word "Unauthorized", which says
+    // nothing about what to do. This is the first thing a new laptop hits -
+    // the URL and token live in this browser's storage and nowhere else, so
+    // every new browser starts without them - and "Unauthorized" reads like an
+    // outage rather than a setting that was never filled in here.
+    throw new Error('The CINC Worker rejected this browser\'s token. '
+      + 'The URL and token are saved per browser, so a new laptop needs them entered once. '
+      + 'Re-enter the token in the ☁ CINC Worker bar at the top of the page and press Save. '
+      + 'If a password manager filled that box, clear it and paste the token by hand.');
+  }
   if (!response.ok) throw new Error((data && data.error) || `CINC Worker error (${response.status})`);
   return data;
 }
